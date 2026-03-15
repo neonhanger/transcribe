@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Transcribe</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #0a0a0a; color: #e0e0e0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 2rem; }
+  h1 { font-size: 1.5rem; margin-bottom: 1.5rem; font-weight: 500; }
+  #drop-zone {
+    width: 100%; max-width: 600px; border: 2px dashed #333; border-radius: 12px;
+    padding: 3rem 2rem; text-align: center; cursor: pointer; transition: border-color 0.2s;
+  }
+  #drop-zone.hover { border-color: #888; }
+  #drop-zone p { color: #888; font-size: 0.95rem; }
+  #drop-zone input { display: none; }
+  #status { margin-top: 1rem; color: #888; font-size: 0.85rem; }
+  #options { margin-top: 1rem; display: flex; gap: 1rem; align-items: center; }
+  #options label { font-size: 0.85rem; color: #888; cursor: pointer; }
+  #result { width: 100%; max-width: 600px; margin-top: 2rem; display: none; }
+  #result h2 { font-size: 1rem; font-weight: 500; margin-bottom: 0.5rem; }
+  #meta { font-size: 0.8rem; color: #666; margin-bottom: 1rem; }
+  #text-output {
+    background: #141414; border: 1px solid #222; border-radius: 8px;
+    padding: 1rem; font-size: 0.9rem; line-height: 1.6; max-height: 400px; overflow-y: auto;
+    white-space: pre-wrap;
+  }
+  .seg { margin-bottom: 0.5rem; }
+  .seg-ts { color: #555; font-size: 0.75rem; font-family: monospace; margin-right: 0.5rem; }
+  #actions { margin-top: 1rem; display: flex; gap: 0.75rem; }
+  button {
+    background: #1a1a1a; color: #e0e0e0; border: 1px solid #333; border-radius: 6px;
+    padding: 0.5rem 1rem; font-size: 0.85rem; cursor: pointer; transition: background 0.15s;
+  }
+  button:hover { background: #252525; }
+  #api-key-row { width: 100%; max-width: 600px; margin-bottom: 1rem; }
+  #api-key-row input {
+    width: 100%; background: #141414; border: 1px solid #222; border-radius: 6px;
+    padding: 0.5rem 0.75rem; color: #e0e0e0; font-size: 0.85rem; font-family: monospace;
+  }
+  #api-key-row input::placeholder { color: #444; }
+</style>
+</head>
+<body>
+
+<h1>Transcribe</h1>
+
+<div id="api-key-row">
+  <input type="password" id="api-key" placeholder="API key (leave blank if not required)">
+</div>
+
+<div id="drop-zone">
+  <p>Drop audio file here or click to select</p>
+  <input type="file" id="file-input" accept="audio/*,video/*,.mp3,.wav,.flac,.ogg,.m4a,.mp4,.webm,.mkv">
+</div>
+
+<div id="options">
+  <label><input type="checkbox" id="show-timestamps" checked> Show timestamps</label>
+</div>
+
+<div id="status"></div>
+
+<div id="result">
+  <h2>Transcription</h2>
+  <div id="meta"></div>
+  <div id="text-output"></div>
+  <div id="actions">
+    <button id="btn-copy">Copy text</button>
+    <button id="btn-srt">Download SRT</button>
+  </div>
+</div>
+
+<script>
+const dropZone = document.getElementById("drop-zone");
+const fileInput = document.getElementById("file-input");
+const status = document.getElementById("status");
+const result = document.getElementById("result");
+const meta = document.getElementById("meta");
+const textOutput = document.getElementById("text-output");
+const showTs = document.getElementById("show-timestamps");
+const apiKeyInput = document.getElementById("api-key");
+
+let lastResult = null;
+let lastFile = null;
+
+dropZone.addEventListener("click", () => fileInput.click());
+dropZone.addEventListener("dragover", e => { e.preventDefault(); dropZone.classList.add("hover"); });
+dropZone.addEventListener("dragleave", () => dropZone.classList.remove("hover"));
+dropZone.addEventListener("drop", e => {
+  e.preventDefault();
+  dropZone.classList.remove("hover");
+  if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener("change", () => { if (fileInput.files.length) handleFile(fileInput.files[0]); });
+showTs.addEventListener("change", renderResult);
+
+function getHeaders() {
+  const h = {};
+  const key = apiKeyInput.value.trim();
+  if (key) h["X-API-Key"] = key;
+  return h;
+}
+
+async function handleFile(file) {
+  lastFile = file;
+  status.textContent = "Transcribing " + file.name + "...";
+  result.style.display = "none";
+
+  const form = new FormData();
+  form.append("file", file);
+
+  try {
+    const res = await fetch("/transcribe", { method: "POST", body: form, headers: getHeaders() });
+    if (!res.ok) {
+      const err = await res.text();
+      status.textContent = "Error: " + err;
+      return;
+    }
+    lastResult = await res.json();
+    status.textContent = "";
+    renderResult();
+  } catch (e) {
+    status.textContent = "Error: " + e.message;
+  }
+}
+
+function fmtTime(s) {
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return String(m).padStart(2, "0") + ":" + String(sec).padStart(2, "0");
+}
+
+function renderResult() {
+  if (!lastResult) return;
+  result.style.display = "block";
+  meta.textContent = "Language: " + lastResult.language + " | Duration: " + fmtTime(lastResult.duration);
+
+  if (showTs.checked && lastResult.segments.length) {
+    textOutput.innerHTML = lastResult.segments.map(s =>
+      '<div class="seg"><span class="seg-ts">' + fmtTime(s.start) + "</span>" + escHtml(s.text) + "</div>"
+    ).join("");
+  } else {
+    textOutput.textContent = lastResult.text;
+  }
+}
+
+function escHtml(t) {
+  return t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+
+document.getElementById("btn-copy").addEventListener("click", () => {
+  if (lastResult) navigator.clipboard.writeText(lastResult.text);
+});
+
+document.getElementById("btn-srt").addEventListener("click", async () => {
+  if (!lastFile) return;
+  const form = new FormData();
+  form.append("file", lastFile);
+  try {
+    const res = await fetch("/transcribe/srt", { method: "POST", body: form, headers: getHeaders() });
+    if (!res.ok) return;
+    const srt = await res.text();
+    const blob = new Blob([srt], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = lastFile.name.replace(/\.[^.]+$/, "") + ".srt";
+    a.click();
+  } catch (e) {
+    status.textContent = "SRT error: " + e.message;
+  }
+});
+</script>
+</body>
+</html>
